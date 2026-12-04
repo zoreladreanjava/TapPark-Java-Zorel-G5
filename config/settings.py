@@ -1,8 +1,10 @@
 """
 Django settings for the TapPark project.
 
-Secrets and environment-specific values are read from the .env file
-(see .env.example). Never put real credentials in this file.
+Secrets and environment-specific values are read from environment variables:
+from the .env file on a developer's computer (see .env.example), and from the
+hosting platform's environment settings when deployed (Render). Never put real
+credentials in this file.
 """
 
 import os
@@ -23,15 +25,34 @@ def get_env(name, default=None):
     """Read an environment variable, or stop with a clear error if it is missing."""
     value = os.getenv(name, default)
     if value is None or value == "":
-        raise ImproperlyConfigured(f"Set the {name} variable in your .env file.")
+        raise ImproperlyConfigured(f"Set the {name} environment variable (in .env, or on the hosting platform).")
     return value
+
+
+def env_bool(name, default="False"):
+    return os.getenv(name, default).lower() in ("true", "1", "yes")
+
+
+def env_list(name):
+    """A comma-separated environment variable as a list, e.g. "a.com,b.com"."""
+    return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
 
 
 SECRET_KEY = get_env("SECRET_KEY")
 
-DEBUG = os.getenv("DEBUG", "False").lower() in ("true", "1", "yes")
+# DEBUG is False unless the environment says otherwise (it must be False when deployed).
+DEBUG = env_bool("DEBUG")
 
-ALLOWED_HOSTS = [host.strip() for host in os.getenv("ALLOWED_HOSTS", "").split(",") if host.strip()]
+ALLOWED_HOSTS = env_list("ALLOWED_HOSTS")
+# Forms posted from these addresses are accepted (needed for HTTPS on the deployment domain),
+# e.g. CSRF_TRUSTED_ORIGINS=https://tappark.onrender.com
+CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
+
+# Render sets RENDER_EXTERNAL_HOSTNAME to the site's own domain; trust it automatically.
+RENDER_EXTERNAL_HOSTNAME = os.getenv("RENDER_EXTERNAL_HOSTNAME")
+if RENDER_EXTERNAL_HOSTNAME:
+    ALLOWED_HOSTS.append(RENDER_EXTERNAL_HOSTNAME)
+    CSRF_TRUSTED_ORIGINS.append(f"https://{RENDER_EXTERNAL_HOSTNAME}")
 
 # Security headers and cookies
 X_FRAME_OPTIONS = "DENY"  # the site can't be shown inside another site's frame (clickjacking)
@@ -40,8 +61,11 @@ SECURE_REFERRER_POLICY = "same-origin"
 SESSION_COOKIE_HTTPONLY = True  # JavaScript can't read the login cookie
 CSRF_COOKIE_HTTPONLY = True
 SESSION_EXPIRE_AT_BROWSER_CLOSE = True  # shared lab / guard-house computers
-# Over HTTPS (when deployed), set COOKIES_SECURE=True in .env so cookies are only sent encrypted.
-SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = os.getenv("COOKIES_SECURE", "False").lower() in ("true", "1", "yes")
+# Over HTTPS (when deployed), set COOKIES_SECURE=True so cookies are only sent encrypted.
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = env_bool("COOKIES_SECURE")
+# Render handles HTTPS in front of the app and tells Django through this header.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_SSL_REDIRECT = env_bool("SECURE_SSL_REDIRECT")  # True when deployed: http:// is sent to https://
 
 
 # Application definition
@@ -59,6 +83,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",  # serves the CSS from staticfiles/ in production
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -133,12 +158,20 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
-STATIC_ROOT = BASE_DIR / "staticfiles"
+STATIC_ROOT = BASE_DIR / "staticfiles"  # filled by "python manage.py collectstatic" when deploying
+
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    # WhiteNoise serves static files compressed (gzip/brotli) with long cache headers.
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+}
 
 # Media files (uploaded by users, e.g. profile photos)
 
 MEDIA_URL = "media/"
 MEDIA_ROOT = BASE_DIR / "media"
+# Serve uploaded photos from Django itself when deployed (small project, no separate file server).
+SERVE_MEDIA = env_bool("SERVE_MEDIA")
 
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
